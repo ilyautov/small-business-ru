@@ -62,10 +62,9 @@ def check(result, expect):
             got = result.get("ндс") or ""
             if want not in got:
                 fails.append(f"ндс: нет подстроки «{want}» (получили: {got[:50]!r})")
-        elif key == "ндс":
-            got = result.get("ндс")
-            if want is None and got is not None:
-                fails.append(f"ндс: ждали пусто, получили {got[:50]!r}")
+        elif key in ("ндс", "_свежесть"):
+            if key not in result or result[key] != want:
+                fails.append(f"{key}: ждали {want!r}, получили {result.get(key, '<нет поля>')!r}")
         else:
             got = num(result.get(key))
             if got != want:
@@ -73,29 +72,49 @@ def check(result, expect):
     return fails
 
 
-def check_mirror_sync(script):
-    """Встроенное зеркало 2026 в tax_calc обязано побайтово совпадать с каноном tax_data.
-    Ловит дрейф: канон обновили, зеркало забыли."""
+def load_canon(script):
     scripts_dir = ROOT / Path(script).parent
     sys.path.insert(0, str(scripts_dir))
     try:
-        import tax_data as td
-        import tax_calc as tc
-        canon = {
-            "fix": td.get("ip_fixed_vznosy"),
-            "cap": td.get("ip_1pct_cap"),
-            "porog_1pct": td.get("ip_1pct_threshold"),
-            "nds_porog": td.get("usn_nds_exempt_threshold"),
-            "usn_limit": td.get("usn_income_limit"),
-        }
-        mirror = getattr(tc, "_MIRROR_2026", None)
-        if mirror is None:
-            return ["в tax_calc.py нет _MIRROR_2026 — зеркало канона не проверяемо"]
-        diffs = [f"{k}: канон {canon[k]}, зеркало {mirror.get(k)}"
-                 for k in canon if mirror.get(k) != canon[k]]
-        return diffs
+        import tax_data
+        import tax_calc
+        return tax_data, tax_calc
     finally:
         sys.path.pop(0)
+
+
+def check_mirror_sync(td, tc):
+    """Встроенное зеркало 2026 в tax_calc обязано побайтово совпадать с каноном tax_data.
+    Ловит дрейф: канон обновили, зеркало забыли."""
+    canon = {
+        "fix": td.get("ip_fixed_vznosy"),
+        "cap": td.get("ip_1pct_cap"),
+        "porog_1pct": td.get("ip_1pct_threshold"),
+        "nds_porog": td.get("usn_nds_exempt_threshold"),
+        "usn_limit": td.get("usn_income_limit"),
+    }
+    mirror = getattr(tc, "_MIRROR_2026", None)
+    if mirror is None:
+        return ["в tax_calc.py нет _MIRROR_2026 — зеркало канона не проверяемо"]
+    return [f"{k}: канон {canon[k]}, зеркало {mirror.get(k)}"
+            for k in canon if mirror.get(k) != canon[k]]
+
+
+def check_vat_schedule(td, tc):
+    """Не дать вернуть старый график при обновлении вендор-копии."""
+    fails = []
+    for year, want in {2026: 20_000_000, 2027: 20_000_000, 2028: 20_000_000, 2029: 20_000_000,
+                       2030: 15_000_000, 2031: 10_000_000, 2032: 10_000_000}.items():
+        got = td.current_value("usn_nds_exempt_threshold", year)
+        if got != want:
+            fails.append(f"НДС на УСН, {year}: ждали {want}, получили {got}")
+        if bool(tc._freshness_note(year)) != (year in (2029, 2030)):
+            fails.append(f"НДС на УСН, {year}: неверное предупреждение о смене порога")
+    for year, want in {2026: 20_000_000, 2027: 15_000_000, 2028: 10_000_000}.items():
+        got = td.current_value("psn_income_limit", year)
+        if got != want:
+            fails.append(f"ПСН, {year}: ждали {want}, получили {got}")
+    return fails
 
 
 def main():
@@ -119,8 +138,9 @@ def main():
             print(f"✗ {c['name']}")
             for f in fails:
                 print(f"    {f}")
-    mirror_fails = check_mirror_sync(script)
-    total = len(cases) + 1
+    td, tc = load_canon(script)
+    mirror_fails = check_mirror_sync(td, tc)
+    total = len(cases) + 2
     if not mirror_fails:
         passed += 1
         print("✓ зеркало канона 2026 в tax_calc совпадает с tax_data")
@@ -128,6 +148,13 @@ def main():
         print("✗ зеркало канона 2026 разошлось с tax_data:")
         for f in mirror_fails:
             print(f"    {f}")
+    schedule_fails = check_vat_schedule(td, tc)
+    if not schedule_fails:
+        passed += 1
+        print("✓ график НДС на УСН (228-ФЗ), предупреждения и отдельный лимит ПСН")
+    else:
+        for f in schedule_fails:
+            print(f"✗ {f}")
     print("=" * 64)
     print(f"итог: {passed}/{total} контрольных точек сошлись")
     sys.exit(0 if passed == total else 1)

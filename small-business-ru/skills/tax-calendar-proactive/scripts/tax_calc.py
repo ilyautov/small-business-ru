@@ -123,14 +123,21 @@ def calc(year, rejim, dohod, rashod, rabotniki, vznosy_uplacheno, vznosy_rabotni
         if min_nalog > nalog_raschet:
             warn.append(f"сработал минимальный налог 1% от доходов ({min_nalog:,} ₽ > расчётного {nalog_raschet:,})".replace(",", " "))
 
-    # НДС-порог
+    def rub(x): return f"{x:,} ₽".replace(",", " ")
+
+    # НДС-порог: годовая сумма не показывает месяц фактического превышения.
     nds = None
     if dohod > NDS_POROG:
-        nds = f"⚠️ доход {dohod:,} ₽ > порога {NDS_POROG:,} ₽ → плательщик НДС (ставки 5/7/22%, выбор с бухгалтером)".replace(",", " ")
+        nds = f"⚠️ доход {rub(dohod)} > порога {rub(NDS_POROG)} → плательщик НДС (ставку уточните с бухгалтером)"
+        if year == 2026:
+            nds += (". Если применялось освобождение и порог превышен в течение года, "
+                    "НДС исчисляется с 1-го числа месяца, следующего за месяцем превышения.")
+    elif dohod == NDS_POROG and year == 2026:
+        nds = f"доход равен НДС-порогу {rub(NDS_POROG)}: превышения нет"
     else:
         ost = NDS_POROG - dohod
         if ost < 5_000_000:
-            nds = f"приближение к НДС-порогу: осталось {ost:,} ₽ до 20 млн".replace(",", " ")
+            nds = f"приближение к НДС-порогу: осталось {rub(ost)} до {rub(NDS_POROG)}"
 
     if dohod > USN_LIMIT:
         warn.append(f"⚠️ доход превысил лимит УСН {USN_LIMIT:,} ₽ → слёт с УСН на ОСНО".replace(",", " "))
@@ -144,7 +151,6 @@ def calc(year, rejim, dohod, rashod, rabotniki, vznosy_uplacheno, vznosy_rabotni
     if vznosy_uplacheno > vznosy_vsego:
         warn.append(f"взносов уплачено ({vznosy_uplacheno:,} ₽) больше, чем начислено ({vznosy_vsego:,} ₽) — переплата, сверьте с ЛК ФНС".replace(",", " "))
 
-    def rub(x): return f"{x:,} ₽".replace(",", " ")
     return {
         "год": year, "режим": rejim, "доход": rub(dohod),
         "фикс_взнос": rub(fix),
@@ -168,8 +174,9 @@ def calc(year, rejim, dohod, rashod, rabotniki, vznosy_uplacheno, vznosy_rabotni
 def _freshness_note(year):
     """Проактивно: известные плановые изменения налоговых порогов (из канона tax_data)."""
     try:
-        if _td.stale("usn_nds_exempt_threshold", year + 1):
-            nv = _td.current_value("usn_nds_exempt_threshold", year + 1)
+        key = "usn_nds_exempt_threshold"
+        nv = _td.current_value(key, year + 1)
+        if nv != _td.current_value(key, year):
             return f"порог НДС на УСН меняется со следующего года на {nv:,} ₽ — учтите заранее".replace(",", " ")
     except Exception:
         pass
@@ -184,7 +191,7 @@ def main():
     p.add_argument("--rabotniki", type=int, default=0)
     p.add_argument("--vznosy-uplacheno", type=float, default=0)
     p.add_argument("--vznosy-rabotniki", type=float, default=0,
-                   help="страховые взносы за работников за период, ₽ (для usn6 с работниками: входят в вычет, потолок 50%)")
+                   help="страховые взносы за работников за период, ₽ (для usn6 с работниками: входят в вычет, потолок 50%%)")
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
     res = calc(a.year, a.rejim, int(a.dohod), int(a.rashod), a.rabotniki, int(a.vznosy_uplacheno), int(a.vznosy_rabotniki))
